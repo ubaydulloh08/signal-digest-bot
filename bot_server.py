@@ -121,7 +121,7 @@ async def telegram_webhook(
         if not username:
             await send_reply(chat_id, "Foydalanish: /remove @kanal_nomi")
             return {"ok": True}
-          with get_conn() as conn:
+        with get_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
                     "DELETE FROM subscriptions WHERE chat_id = %s AND username = %s;",
