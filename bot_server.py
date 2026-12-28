@@ -334,14 +334,14 @@ async def telegram_webhook(
                 rows = [r[0] for r in cur.fetchall()]
         if not rows:
             await send_reply(chat_id, "Hozircha kanal qo'shilmagan. /add buyrug'i bilan boshlang.")
-            else:
-                  body = "\n".join(f"• @{u}" for u in rows)
-                  await send_reply(chat_id, f"Kanallaringiz ({len(rows)} ta):\n{body}")
-        elif cmd == "/today":
-            set_awaiting_channel(chat_id, False)
-            today = datetime.now(TASHKENT_TZ).date()
-            with get_conn() as conn:
-            with conn.cursor() as cur:
+        else:
+             body = "\n".join(f"• @{u}" for u in rows)
+             await send_reply(chat_id, f"Kanallaringiz ({len(rows)} ta):\n{body}")
+    elif cmd == "/today":
+        set_awaiting_channel(chat_id, False)
+        today = datetime.now(TASHKENT_TZ).date()
+        with get_conn() as conn:
+        with conn.cursor() as cur:
                 cur.execute(
                     """
                     SELECT s.username, d.summary_json
