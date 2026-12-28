@@ -334,9 +334,9 @@ async def telegram_webhook(
                 rows = [r[0] for r in cur.fetchall()]
         if not rows:
             await send_reply(chat_id, "Hozircha kanal qo'shilmagan. /add buyrug'i bilan boshlang.")
-        else:
-            body = "\n".join(f"• @{u}" for u in rows)
-            await send_reply(chat_id, f"Kanallaringiz ({len(rows)} ta):\n{body}")
+            else:
+                  body = "\n".join(f"• @{u}" for u in rows)
+                  await send_reply(chat_id, f"Kanallaringiz ({len(rows)} ta):\n{body}")
         elif cmd == "/today":
             set_awaiting_channel(chat_id, False)
             today = datetime.now(TASHKENT_TZ).date()
