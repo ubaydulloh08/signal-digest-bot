@@ -1,6 +1,6 @@
 import json
 import os
-import time
+import re
 import httpx
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
@@ -8,153 +8,139 @@ GEMINI_MODELS = [
     m.strip()
     for m in os.getenv(
         "GEMINI_MODELS",
-        "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite",
+        "gemini-2.5-flash,gemini-2.0-flash,gemini-1.5-flash",
     ).split(",")
     if m.strip()
 ]
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.getenv("GROQ_MODEL", "").strip()
+GROQ_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "GROQ_MODELS",
+        "llama-3.3-70b-versatile,llama-3.1-8b-instant",
+    ).split(",")
+    if m.strip()
+]
 
-gemini_blocked_until: dict[str, float] = {}
-groq_blocked_until = 0.0
+SYSTEM_PROMPT = """Sen professional "Signal-to-Noise" axborot filtrisan.
+Vazifang: berilgan Telegram kanal postlari ichidan shovqinni (reklama, mem, takroriy xabar, salom-alik, emotsional gaplar) chiqarib tashlab, faqat real qiymatga ega bo'lgan eng muhim xabarlarni (signal) ajratib olish.
 
-SYSTEM_PROMPT = """Sen Telegram kanallaridan shovqinni tozalaydigan aniq axborot muharririsan.
-Vazifa: berilgan postlardan faqat amaliy, faktga asoslangan va muhim yangiliklarni ajrat.
-Reklama, aksiya, konkurs, mem, salom-alik va klikbeyt postlarni olib tashla.
-Bir xil mavzudagi takroriy xabarlarni bitta bandga birlashtir.
-Javobni FAQAT o'zbek tilida va qat'iy JSON obyekt shaklida qaytar:
-{"items": [{"title": "qisqa sarlavha", "point": "1 ta aniq gaplik xulosa", "url": "asl post havolasi"}]}
-Eng ko'pi bilan 5 ta eng muhim band yoz.
-Faqat berilgan postlardagi haqiqiy url qiymatidan foydalan, yangi havola o'ylab topma.
-Agar barcha postlar reklama yoki shovqin bo'lsa, {"items": []} qaytar."""
+Qat'iy qoidalar:
+1. Faqat faktga asoslangan, muhim yangiliklar, qarorlar, raqamlar, trendlar yoki foydali ma'lumotlarni tanla (eng ko'pi bilan 5 ta).
+2. Agar kanalda faqat reklama yoki mayda gaplar bo'lsa, bo'sh ro'yxat [] qaytar.
+3. Har bir bandni qisqa, aniq va neytral o'zbek tilida yoz.
+4. Havolani (url) aynan berilgan post havolasidan o'zgartirmasdan ko'chir.
+5. Javobni FAQAT toza JSON ro'yxat formatida qaytar (boshqa hech qanday matn, izoh yoki markdown qo'shma):
+[
+  {
+    "title": "Qisqa, aniq sarlavha (3-6 so'z)",
+    "point": "Asosiy mohiyat va muhim fakt/raqam (1-2 ixcham gap)",
+    "url": "post havolasi"
+  }
+]"""
+
+
+def _extract_json_array(text: str) -> list[dict]:
+    text = text.strip()
+    # Markdown
+    text = re.sub(r"^
+(?:json)?\s*", "", text)
+    text = re.sub(r"\s*`$", "", text)
+    match = re.search(r"\[.*\]", text, re.DOTALL)
+    if match:
+        text = match.group(0)
+    data = json.loads(text)
+    if not isinstance(data, list):
+        return []
+    cleaned = []
+    for item in data:
+        if isinstance(item, dict) and item.get("title") and item.get("point"):
+            cleaned.append({
+                "title": str(item["title"]).strip(),
+                "point": str(item["point"]).strip(),
+                "url": str(item.get("url", "")).strip(),
+            })
+    return cleaned
 
 
 def _build_user_prompt(username: str, posts: list[dict]) -> str:
-    blocks = []
-    for p in posts:
-        blocks.append(f"URL: {p['url']}\nMATN: {p['text']}")
-    joined = "\n---\n".join(blocks)
-    return f"Kanal: @{username}\nQuyidagi postlarni tahlil qil:\n\n{joined}"
-
-
-def _parse_json_items(raw_text: str, allowed_urls: set[str]) -> list[dict]:
-    cleaned = raw_text.strip()
-    fence = chr(96) * 3
-    if cleaned.startswith(fence):
-        cleaned = cleaned.split("\n", 1)[-1]
-        if cleaned.endswith(fence):
-            cleaned = cleaned.rsplit(fence, 1)[0]
-    end = cleaned.rfind("'''")
-    if start == -1 or end == -1:
-        raise ValueError("Model JSON obyekt qaytarmadi")
-
-    data = json.loads(cleaned[start : end + 1])
-    items = data.get("items", [])
-    if not isinstance(items, list):
-        return []
-
-    valid_items = []
-    for item in items[:5]:
-        if not isinstance(item, dict):
+    formatted_posts = []
+    for i, p in enumerate(posts[:30], 1):
+        p_text = (p.get("text") or "").strip()
+        p_text = re.sub(r"\s+", " ", p_text)
+        p_url = p.get("url") or f"https://t.me/{username}"
+        if len(p_text) > 700:
+            p_text = p_text[:700] + "..."
+        if not p_text:
             continue
-        title = str(item.get("title", "")).strip()
-        point = str(item.get("point", "")).strip()
-        url = str(item.get("url", "")).strip()
-        if title and point and url in allowed_urls:
-            valid_items.append({"title": title, "point": point, "url": url})
-    return valid_items
+        formatted_posts.append(f"Post #{i}\nHavola: {p_url}\nMatn: {p_text}")
+
+    joined = "\n\n---\n\n".join(formatted_posts)
+    return f"Kanal: @{username}\n\nQuyidagi postlarni tahlil qilib, eng muhim signallarni JSON formatda qaytar:\n\n{joined}"
 
 
-def _call_gemini(model_name: str, user_prompt: str) -> str:
-    endpoint = (
-        f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
-        f"{model_name}:generateContent"
-    )
+def _call_gemini(model: str, user_prompt: str) -> list[dict]:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    headers = {"Content-Type": "application/json"}
+    params = {"key": GEMINI_API_KEY}
     payload = {
-        "contents": [
-            {"parts": [{"text": f"{SYSTEM_PROMPT}\n\n{user_prompt}"}]}
-        ],
+        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "contents": [{"parts": [{"text": user_prompt}]}],
         "generationConfig": {
-            "temperature": 0.2,
+            "temperature": 0.1,
             "responseMimeType": "application/json",
         },
     }
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": GEMINI_API_KEY,
-    }
     with httpx.Client(timeout=45.0) as client:
-        resp = client.post(endpoint, json=payload, headers=headers)
+        resp = client.post(url, headers=headers, params=params, json=payload)
         resp.raise_for_status()
         data = resp.json()
-
-    candidates = data.get("candidates") or []
-    if not candidates:
-        raise ValueError(f"{model_name} bo'sh javob qaytardi")
-    return candidates[0]["content"]["parts"][0]["text"]
+    raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+    return _extract_json_array(raw_text)
 
 
-def _call_groq(user_prompt: str) -> str:
-    endpoint = "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)"
+def _call_groq(model: str, user_prompt: str) -> list[dict]:
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "Content-Type": "application/json",
+    }
     payload = {
-        "model": GROQ_MODEL,
+        "model": model,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": user_prompt},
         ],
-        "temperature": 0.2,
-        "response_format": {"type": "json_object"},
-      }
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {GROQ_API_KEY}",
+        "temperature": 0.1,
     }
     with httpx.Client(timeout=45.0) as client:
-        resp = client.post(endpoint, json=payload, headers=headers)
+        resp = client.post(url, headers=headers, json=payload)
         resp.raise_for_status()
         data = resp.json()
-
-    return data["choices"][0]["message"]["content"]
+    raw_text = data["choices"][0]["message"]["content"]
+    return _extract_json_array(raw_text)
 
 
 def analyze_channel_posts(username: str, posts: list[dict]) -> list[dict]:
-    global groq_blocked_until
+    if not posts:
+        return []
 
-    allowed_urls = {p["url"] for p in posts}
     user_prompt = _build_user_prompt(username, posts)
-    errors: list[str] = []
+    errors = []
 
     if GEMINI_API_KEY:
-        for model_name in GEMINI_MODELS:
-            now = time.time()
-            if now < gemini_blocked_until.get(model_name, 0.0):
-                continue
+        for model in GEMINI_MODELS:
             try:
-                raw = _call_gemini(model_name, user_prompt)
-                return _parse_json_items(raw, allowed_urls)
-            except httpx.HTTPStatusError as e:
-                code = e.response.status_code
-                errors.append(f"Gemini ({model_name}) HTTP {code}")
-                if code == 429:
-                    gemini_blocked_until[model_name] = now + 60
-                elif code not in (404, 500, 502, 503, 504):
-                    raise
-            except (httpx.RequestError, ValueError, KeyError, json.JSONDecodeError) as e:
-                errors.append(f"Gemini ({model_name}) xato: {e}")
+                return _call_gemini(model, user_prompt)
+            except Exception as e:
+                errors.append(f"Gemini ({model}) xato: {e}")
 
-    if GROQ_API_KEY and GROQ_MODEL and time.time() >= groq_blocked_until:
-        try:
-            raw = _call_groq(user_prompt)
-            return _parse_json_items(raw, allowed_urls)
-        except httpx.HTTPStatusError as e:
-            code = e.response.status_code
-            errors.append(f"Groq HTTP {code}")
-            if code == 429:
-                groq_blocked_until = time.time() + 60
-            elif code not in (500, 502, 503, 504):
-                raise
-        except (httpx.RequestError, ValueError, KeyError, json.JSONDecodeError) as e:
-            errors.append(f"Groq xato: {e}")
+    if GROQ_API_KEY:
+        for model in GROQ_MODELS:
+            try:
+                return _call_groq(model, user_prompt)
+            except Exception as e:
+                errors.append(f"Groq ({model}) xato: {e}")
 
-    raise RuntimeError("Barcha AI provayderlari ishlamadi: " + "; ".join(errors))
+    raise RuntimeError("Server bilan muammo yuzaga keldi: " + "; ".join(errors))
