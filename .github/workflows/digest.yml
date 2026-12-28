@@ -2,7 +2,7 @@ name: Daily Signal-to-Noise Digest
 
 on:
   schedule:
-    - cron: "0 15 * * *" # 20:00 Toshkent vaqti (UTC+5)
+    - cron: "0 * * * *" # HAR SOAT BOSHIDA ISHGA TUSHADI
   workflow_dispatch:
 
 jobs:
