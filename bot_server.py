@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import psycopg2
 from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 
 load_dotenv()
 
@@ -133,13 +133,72 @@ async def handle_add_channel(chat_id: int, raw_arg: str) -> None:
     await send_reply(chat_id, f"Qo'shildi: @{username}")
 
 
+async def run_now_digest(chat_id: int) -> None:
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT username FROM subscriptions WHERE chat_id = %s ORDER BY username;",
+                (chat_id,),
+            )
+            channels = [r[0] for r in cur.fetchall()]
+
+    if not channels:
+        await send_reply(chat_id, "Hozircha kanal qo'shilmagan. /add buyrug'i bilan boshlang.")
+        return
+
+    await send_reply(chat_id, "Tahlil boshlandi, iltimos biroz kuting...")
+
+    today = datetime.now(TASHKENT_TZ).date()
+    blocks = []
+    for username in channels:
+        try:
+            posts = fetch_channel_posts(username)
+            if not posts:
+                continue
+            items = analyze_channel_posts(username, posts)
+            if not items:
+                continue
+
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO daily_digests (username, digest_date, summary_json)
+                        VALUES (%s, %s, %s)
+                        ON CONFLICT (username, digest_date)
+                        DO UPDATE SET summary_json = EXCLUDED.summary_json;
+                        """,
+                        (username, today, json.dumps(items, ensure_ascii=False)),
+                    )
+                conn.commit()
+
+            lines = [f"<b>@{html.escape(username)}</b>"]
+            for item in items:
+                title = html.escape(item["title"])
+                point = html.escape(item["point"])
+                link = html.escape(item["url"], quote=True)
+                lines.append(f"• <b>{title}</b> — {point} <a href=\"{link}\">[manba]</a>")
+            blocks.append("\n".join(lines))
+        except Exception as e:
+            blocks.append(f"<b>@{html.escape(username)}</b>\n• Xatolik: {html.escape(str(e))}")
+
+    if not blocks:
+        await send_reply(chat_id, "Oxirgi 24 soat ichida kanallaringizda muhim post topilmadi.")
+    else:
+        output = f"<b>Tezkor tahlil ({today})</b>\n\n" + "\n\n".join(blocks)
+        await send_reply(chat_id, output[:3900], html_mode=True)
+
+
 @app.get("/")
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
+
+
 @app.post("/webhook")
 async def telegram_webhook(
     request: Request,
+    background_tasks: BackgroundTasks,
     x_telegram_bot_api_secret_token: str | None = Header(default=None),
 ) -> dict:
     if WEBHOOK_SECRET:
@@ -246,61 +305,11 @@ async def telegram_webhook(
             chat_id,
             f"Saqlandi! Kunlik tahlil har kuni soat {new_hour:02d}:00 da (Toshkent vaqti) yuboriladi.",
         )
+
     elif cmd == "/now":
         set_awaiting_channel(chat_id, False)
-        with get_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT username FROM subscriptions WHERE chat_id = %s ORDER BY username;",
-                    (chat_id,),
-                )
-                channels = [r[0] for r in cur.fetchall()]
-
-        if not channels:
-            await send_reply(chat_id, "Hozircha kanal qo'shilmagan. /add buyrug'i bilan boshlang.")
-            return {"ok": True}
-
-        await send_reply(chat_id, "Tahlil boshlandi, iltimos biroz kuting...")
-
-        today = datetime.now(TASHKENT_TZ).date()
-        blocks = []
-        for username in channels:
-            try:
-                posts = fetch_channel_posts(username)
-                if not posts:
-                    continue
-                items = analyze_channel_posts(username, posts)
-                if not items:
-                    continue
-
-                with get_conn() as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            """
-                            INSERT INTO daily_digests (username, digest_date, summary_json)
-                            VALUES (%s, %s, %s)
-                            ON CONFLICT (username, digest_date)
-                            DO UPDATE SET summary_json = EXCLUDED.summary_json;
-                            """,
-                            (username, today, json.dumps(items, ensure_ascii=False)),
-                        )
-                    conn.commit()
-
-                lines = [f"<b>@{html.escape(username)}</b>"]
-                for item in items:
-                    title = html.escape(item["title"])
-                    point = html.escape(item["point"])
-                    link = html.escape(item["url"], quote=True)
-                    lines.append(f"• <b>{title}</b> — {point} <a href=\"{link}\">[manba]</a>")
-                blocks.append("\n".join(lines))
-            except Exception as e:
-                blocks.append(f"<b>@{html.escape(username)}</b>\n• Xatolik: {html.escape(str(e))}")
-
-        if not blocks:
-            await send_reply(chat_id, "Oxirgi 24 soat ichida kanallaringizda muhim post topilmadi.")
-        else:
-            output = f"<b>Tezkor tahlil ({today})</b>\n\n" + "\n\n".join(blocks)
-            await send_reply(chat_id, output[:3900], html_mode=True)
+        background_tasks.add_task(run_now_digest, chat_id)
+        return {"ok": True}
 
     elif cmd == "/remove":
         set_awaiting_channel(chat_id, False)
@@ -335,8 +344,9 @@ async def telegram_webhook(
         if not rows:
             await send_reply(chat_id, "Hozircha kanal qo'shilmagan. /add buyrug'i bilan boshlang.")
         else:
-             body = "\n".join(f"• @{u}" for u in rows)
-             await send_reply(chat_id, f"Kanallaringiz ({len(rows)} ta):\n{body}")
+            body = "\n".join(f"• @{u}" for u in rows)
+            await send_reply(chat_id, f"Kanallaringiz ({len(rows)} ta):\n{body}")
+
     elif cmd == "/today":
         set_awaiting_channel(chat_id, False)
         today = datetime.now(TASHKENT_TZ).date()
