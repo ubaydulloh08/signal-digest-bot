@@ -337,7 +337,7 @@ async def telegram_webhook(
         else:
             body = "\n".join(f"• @{u}" for u in rows)
             await send_reply(chat_id, f"Kanallaringiz ({len(rows)} ta):\n{body}")
-            elif cmd == "/today":
+        elif cmd == "/today":
         set_awaiting_channel(chat_id, False)
         today = datetime.now(TASHKENT_TZ).date()
         with get_conn() as conn:
