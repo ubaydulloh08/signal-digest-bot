@@ -25,7 +25,12 @@ def get_conn():
     return psycopg2.connect(DATABASE_URL, connect_timeout=15)
 
 
-async def send_reply(chat_id: int, text: str, html_mode: bool = False) -> None:
+async def send_reply(
+    chat_id: int,
+    text: str,
+    html_mode: bool = False,
+    reply_markup: dict | None = None,
+) -> None:
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": chat_id,
@@ -34,8 +39,32 @@ async def send_reply(chat_id: int, text: str, html_mode: bool = False) -> None:
     }
     if html_mode:
         payload["parse_mode"] = "HTML"
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
     async with httpx.AsyncClient(timeout=30.0) as client:
         await client.post(url, json=payload)
+
+
+async def answer_callback(callback_query_id: str, text: str = "") -> None:
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery"
+    payload = {"callback_query_id": callback_query_id}
+    if text:
+        payload["text"] = text
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        await client.post(url, json=payload)
+
+
+def build_time_keyboard() -> dict:
+    keyboard = []
+    for row_start in range(0, 24, 4):
+        row = []
+        for hour in range(row_start, row_start + 4):
+            row.append({
+                "text": f"{hour:02d}:00",
+                "callback_data": f"set_time:{hour}",
+            })
+        keyboard.append(row)
+    return {"inline_keyboard": keyboard}
 
 
 def ensure_user(chat_id: int) -> None:
@@ -108,9 +137,7 @@ async def handle_add_channel(chat_id: int, raw_arg: str) -> None:
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
-
-
-@app.post("/webhook")
+    @app.post("/webhook")
 async def telegram_webhook(
     request: Request,
     x_telegram_bot_api_secret_token: str | None = Header(default=None),
@@ -121,6 +148,33 @@ async def telegram_webhook(
             raise HTTPException(status_code=403, detail="Ruxsat etilmagan so'rov")
 
     update = await request.json()
+
+    # Inline tugma (soat) bosilganini qayta ishlash
+    callback_query = update.get("callback_query")
+    if callback_query:
+        cb_id = callback_query.get("id")
+        cb_data = callback_query.get("data", "")
+        cb_msg = callback_query.get("message") or {}
+        cb_chat_id = (cb_msg.get("chat") or {}).get("id")
+
+        if cb_chat_id and cb_data.startswith("set_time:"):
+            hour = int(cb_data.split(":")[1])
+            ensure_user(cb_chat_id)
+            with get_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE users SET digest_hour = %s WHERE chat_id = %s;",
+                        (hour, cb_chat_id),
+                    )
+                conn.commit()
+            if cb_id:
+                await answer_callback(cb_id, f"Vaqt saqlandi: {hour:02d}:00")
+            await send_reply(
+                cb_chat_id,
+                f"Saqlandi! Kunlik tahlil har kuni soat {hour:02d}:00 da (Toshkent vaqti) yuboriladi.",
+            )
+        return {"ok": True}
+
     message = update.get("message") or {}
     chat = message.get("chat") or {}
     chat_id = chat.get("id")
@@ -130,6 +184,7 @@ async def telegram_webhook(
         return {"ok": True}
 
     ensure_user(chat_id)
+
     # Agar foydalanuvchi /add dan keyin oddiy havola yuborgan bo'lsa
     if not text.startswith("/") and is_awaiting_channel(chat_id):
         await handle_add_channel(chat_id, text)
@@ -148,7 +203,7 @@ async def telegram_webhook(
             "/add — kanal qo'shish\n"
             "/remove @kanal — kanalni olib tashlash\n"
             "/list — kuzatilayotgan kanallar ro'yxati\n"
-            "/time — kunlik tahlil soatini tanlash (masalan: /time 09:00)\n"
+            "/time — kunlik tahlil soatini tanlash\n"
             "/now — hoziroq tahlil qilish\n"
             "/today — bugungi tayyor dayjestni ko'rish",
         )
@@ -163,18 +218,10 @@ async def telegram_webhook(
     elif cmd == "/time":
         set_awaiting_channel(chat_id, False)
         if not arg:
-            with get_conn() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT digest_hour FROM users WHERE chat_id = %s;",
-                        (chat_id,),
-                    )
-                    row = cur.fetchone()
-                    current_hour = row[0] if row and row[0] is not None else 20
             await send_reply(
                 chat_id,
-                f"Hozirgi kunlik tahlil vaqtingiz: {current_hour:02d}:00 (Toshkent vaqti).\n"
-                "O'zgartirish uchun soatni yozing. Masalan: /time 09:00 yoki /time 21",
+                "O'zingizga qulay vaqtni tanlang :",
+                reply_markup=build_time_keyboard(),
             )
             return {"ok": True}
 
@@ -182,7 +229,8 @@ async def telegram_webhook(
         if not hour_str.isdigit() or not (0 <= int(hour_str) <= 23):
             await send_reply(
                 chat_id,
-                "Iltimos, 0 dan 23 gacha bo'lgan soatni kiriting. Masalan: /time 08:00 yoki /time 20",
+                "Iltimos, 0 dan 23 gacha bo'lgan soatni kiriting yoki tugmalardan tanlang:",
+                reply_markup=build_time_keyboard(),
             )
             return {"ok": True}
 
@@ -198,8 +246,7 @@ async def telegram_webhook(
             chat_id,
             f"Saqlandi! Kunlik tahlil har kuni soat {new_hour:02d}:00 da (Toshkent vaqti) yuboriladi.",
         )
-
-    elif cmd == "/now":
+        elif cmd == "/now":
         set_awaiting_channel(chat_id, False)
         with get_conn() as conn:
             with conn.cursor() as cur:
@@ -290,8 +337,7 @@ async def telegram_webhook(
         else:
             body = "\n".join(f"• @{u}" for u in rows)
             await send_reply(chat_id, f"Kanallaringiz ({len(rows)} ta):\n{body}")
-
-    elif cmd == "/today":
+            elif cmd == "/today":
         set_awaiting_channel(chat_id, False)
         today = datetime.now(TASHKENT_TZ).date()
         with get_conn() as conn:
@@ -321,6 +367,7 @@ async def telegram_webhook(
                 link = html.escape(item["url"], quote=True)
                 lines.append(f"• <b>{title}</b> — {point} <a href=\"{link}\">[manba]</a>")
             blocks.append("\n".join(lines))
+
         if not blocks:
             await send_reply(chat_id, "Bugun uchun tayyor dayjest hali shakllanmagan. /now bilan hozir yaratishingiz mumkin.")
         else:
