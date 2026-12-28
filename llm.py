@@ -40,13 +40,12 @@ def _build_user_prompt(username: str, posts: list[dict]) -> str:
 
 def _parse_json_items(raw_text: str, allowed_urls: set[str]) -> list[dict]:
     cleaned = raw_text.strip()
-    if cleaned.startswith("
+    fence = chr(96) * 3
+    if cleaned.startswith(fence):
         cleaned = cleaned.split("\n", 1)[-1]
-        if cleaned.endswith("
-"):
-            cleaned = cleaned.rsplit("`", 1)[0]
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
+        if cleaned.endswith(fence):
+            cleaned = cleaned.rsplit(fence, 1)[0]
+    end = cleaned.rfind("'''")
     if start == -1 or end == -1:
         raise ValueError("Model JSON obyekt qaytarmadi")
 
