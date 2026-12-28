@@ -137,7 +137,7 @@ async def handle_add_channel(chat_id: int, raw_arg: str) -> None:
 @app.get("/health")
 def health() -> dict:
     return {"status": "ok"}
-    @app.post("/webhook")
+@app.post("/webhook")
 async def telegram_webhook(
     request: Request,
     x_telegram_bot_api_secret_token: str | None = Header(default=None),
