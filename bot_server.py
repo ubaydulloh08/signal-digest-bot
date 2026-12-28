@@ -11,7 +11,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 load_dotenv()
 
 from llm import analyze_channel_posts
-from scraper import fetch_recent_posts, is_public_channel_readable, normalize_username
+from scraper import fetch_channel_posts, is_public_channel_readable, normalize_username
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -219,7 +219,7 @@ async def telegram_webhook(
         blocks = []
         for username in channels:
             try:
-                posts = fetch_recent_posts(username, hours=24)
+                posts = fetch_channel_posts(username, hours=24)
                 if not posts:
                     continue
                 items = analyze_channel_posts(username, posts)
