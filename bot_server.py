@@ -341,7 +341,7 @@ async def telegram_webhook(
         set_awaiting_channel(chat_id, False)
         today = datetime.now(TASHKENT_TZ).date()
         with get_conn() as conn:
-        with conn.cursor() as cur:
+            with conn.cursor() as cur:
                 cur.execute(
                     """
                     SELECT s.username, d.summary_json
