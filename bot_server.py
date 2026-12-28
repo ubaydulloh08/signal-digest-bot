@@ -266,7 +266,7 @@ async def telegram_webhook(
         blocks = []
         for username in channels:
             try:
-                posts = fetch_channel_posts(username, hours=24)
+                posts = fetch_channel_posts(username)
                 if not posts:
                     continue
                 items = analyze_channel_posts(username, posts)
