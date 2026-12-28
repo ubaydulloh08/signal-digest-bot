@@ -44,9 +44,8 @@ Qat'iy qoidalar:
 def _extract_json_array(text: str) -> list[dict]:
     text = text.strip()
     # Markdown
-    text = re.sub(r"^
-    (?:json)?\s*", "", text)
-    text = re.sub(r"\s*`$", "", text)
+    text = re.sub(r"^'''(?:json)?\s*", "", text)
+    text = re.sub(r"\s*'''$", "", text)
     match = re.search(r"\[.*\]", text, re.DOTALL)
     if match:
         text = match.group(0)
