@@ -246,8 +246,8 @@ async def telegram_webhook(
             chat_id,
             f"Saqlandi! Kunlik tahlil har kuni soat {new_hour:02d}:00 da (Toshkent vaqti) yuboriladi.",
         )
-        elif cmd == "/now":
-            set_awaiting_channel(chat_id, False)
+    elif cmd == "/now":
+        set_awaiting_channel(chat_id, False)
         with get_conn() as conn:
             with conn.cursor() as cur:
                 cur.execute(
