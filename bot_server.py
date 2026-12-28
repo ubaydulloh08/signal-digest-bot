@@ -321,7 +321,7 @@ async def telegram_webhook(
                 link = html.escape(item["url"], quote=True)
                 lines.append(f"• <b>{title}</b> — {point} <a href=\"{link}\">[manba]</a>")
             blocks.append("\n".join(lines))
-            if not blocks:
+        if not blocks:
             await send_reply(chat_id, "Bugun uchun tayyor dayjest hali shakllanmagan. /now bilan hozir yaratishingiz mumkin.")
         else:
             output = f"<b>Bugungi dayjest ({today})</b>\n\n" + "\n\n".join(blocks)
