@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 import httpx
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
@@ -8,7 +9,7 @@ GEMINI_MODELS = [
     m.strip()
     for m in os.getenv(
         "GEMINI_MODELS",
-        "gemini-2.5-flash,gemini-2.0-flash,gemini-1.5-flash",
+        "gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite",
     ).split(",")
     if m.strip()
 ]
@@ -22,6 +23,9 @@ GROQ_MODELS = [
     ).split(",")
     if m.strip()
 ]
+
+RETRY_DELAY_SECONDS = 3
+MAX_RETRIES = 2
 
 SYSTEM_PROMPT = """Sen professional "Signal-to-Noise" axborot filtrisan.
 Vazifang: berilgan Telegram kanal postlari ichidan shovqinni (reklama, mem, takroriy xabar, salom-alik, emotsional gaplar) chiqarib tashlab, faqat real qiymatga ega bo'lgan eng muhim xabarlarni (signal) ajratib olish.
@@ -43,9 +47,8 @@ Qat'iy qoidalar:
 
 def _extract_json_array(text: str) -> list[dict]:
     text = text.strip()
-    # Markdown
-    text = re.sub(r"^'''(?:json)?\s*", "", text)
-    text = re.sub(r"\s*'''$", "", text)
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
     match = re.search(r"\[.*\]", text, re.DOTALL)
     if match:
         text = match.group(0)
@@ -91,12 +94,24 @@ def _call_gemini(model: str, user_prompt: str) -> list[dict]:
             "responseMimeType": "application/json",
         },
     }
-    with httpx.Client(timeout=45.0) as client:
-        resp = client.post(url, headers=headers, params=params, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-    raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-    return _extract_json_array(raw_text)
+
+    last_error = None
+    for attempt in range(MAX_RETRIES):
+        try:
+            with httpx.Client(timeout=45.0) as client:
+                resp = client.post(url, headers=headers, params=params, json=payload)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < MAX_RETRIES - 1:
+                    time.sleep(RETRY_DELAY_SECONDS)
+                    continue
+                resp.raise_for_status()
+                data = resp.json()
+            raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
+            return _extract_json_array(raw_text)
+        except Exception as e:
+            last_error = e
+            if attempt < MAX_RETRIES - 1:
+                time.sleep(RETRY_DELAY_SECONDS)
+    raise last_error
 
 
 def _call_groq(model: str, user_prompt: str) -> list[dict]:
@@ -113,12 +128,24 @@ def _call_groq(model: str, user_prompt: str) -> list[dict]:
         ],
         "temperature": 0.1,
     }
-    with httpx.Client(timeout=45.0) as client:
-        resp = client.post(url, headers=headers, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-    raw_text = data["choices"][0]["message"]["content"]
-    return _extract_json_array(raw_text)
+
+    last_error = None
+    for attempt in range(MAX_RETRIES):
+        try:
+            with httpx.Client(timeout=45.0) as client:
+                resp = client.post(url, headers=headers, json=payload)
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < MAX_RETRIES - 1:
+                    time.sleep(RETRY_DELAY_SECONDS)
+                    continue
+                resp.raise_for_status()
+                data = resp.json()
+            raw_text = data["choices"][0]["message"]["content"]
+            return _extract_json_array(raw_text)
+        except Exception as e:
+            last_error = e
+            if attempt < MAX_RETRIES - 1:
+                time.sleep(RETRY_DELAY_SECONDS)
+    raise last_error
 
 
 def analyze_channel_posts(username: str, posts: list[dict]) -> list[dict]:
@@ -142,4 +169,4 @@ def analyze_channel_posts(username: str, posts: list[dict]) -> list[dict]:
             except Exception as e:
                 errors.append(f"Groq ({model}) xato: {e}")
 
-    raise RuntimeError("Server bilan muammo yuzaga keldi: " + "; ".join(errors))
+    raise RuntimeError("Barcha AI provayderlari ishlamadi: " + "; ".join(errors))
