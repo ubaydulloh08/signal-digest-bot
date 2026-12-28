@@ -13,6 +13,7 @@ from llm import analyze_channel_posts
 from scraper import fetch_channel_posts
 
 DATABASE_URL = os.environ["DATABASE_URL"]
+SELECT chat_id FROM users WHERE digest_hour = %s
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TASHKENT_TZ = timezone(timedelta(hours=5))
 MAX_MSG_LEN = 3800
